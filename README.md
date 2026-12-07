@@ -22,13 +22,13 @@ npm run dev          # http://localhost:3000
 npm run verify       # typecheck + lint + tests with coverage + production build
 ```
 
-Needs Node 20.9+ (see `.nvmrc`). No environment variables are required. Add `GEMINI_API_KEY` (see `.env.example`) only if you want Gemini to rephrase explanations; the product is complete without it.
+Needs Node 20.9+ (see `.nvmrc`). No environment variables are required. In local development, add `GEMINI_API_KEY` (see `.env.example`) only if you want Gemini to rephrase explanations; the product is complete without it. Production intentionally uses the rules-based explanation until authenticated access and quotas are in place.
 
 ### Deploy to Vercel
 
 1. Push this repository to GitHub (public, single `main` branch).
 2. In Vercel choose **Add New → Project**, import the repository, and accept the detected **Next.js** preset. No build settings need changing.
-3. _(Optional)_ add `GEMINI_API_KEY` and `GEMINI_MODEL` under Project → Settings → Environment Variables.
+3. Do not add a Gemini key to Production yet. The public production endpoint intentionally uses the rules-based explanation and will not make billable Gemini requests.
 
 ## How it works
 
@@ -74,7 +74,8 @@ Statistical forecasting and simulation decide _what_ to recommend, so every reco
 - **A donor whose own stock all lapses inside the planning window counts as at risk** and is not asked to donate more.
 - **Approvals are in-memory demo state.** Nothing is persisted or sent to a supplier. A production system would add authentication, roles and an audit log.
 - **Rate limiting is per serverless instance** (best effort against bursts). For hard quotas use Vercel Firewall rate limiting or a shared store.
-- **Custom dataset API.** `POST /api/analysis` processes bounded caller-provided inventory data without persistence or authentication. Do not send sensitive operational or patient data to the public demo; production use needs authentication, authorization, privacy controls and a shared rate limit.
+- **Custom dataset API.** `POST /api/analysis` processes bounded caller-provided inventory data without persistence or authentication in development, but is disabled in production with `503` until authenticated, tenant-scoped access is implemented. Do not send sensitive operational or patient data to the public demo.
+- **Gemini in production.** `/api/explain` uses the deterministic rules-based narrative in production even if `GEMINI_API_KEY` is configured. This avoids exposing an unauthenticated, billable AI endpoint; enable it only after authenticated access and appropriate quotas are implemented.
 
 ## Evaluation criteria — where to look
 
@@ -89,7 +90,21 @@ Statistical forecasting and simulation decide _what_ to recommend, so every reco
 
 ### Test and quality snapshot
 
-The latest local verification on Node 24: **192 tests**, 98.51% line, 97.12% statement, 99.06% function and 83.3% branch coverage. Formatting, typecheck, lint, test coverage and the production build pass; `npm audit` reports no known vulnerabilities. CI uses the Node version in `.nvmrc` and re-runs these checks on a clean install.
+The latest local verification on Node 24: **195 tests**, 98.3% line, 97.24% statement, 99.07% function and 83.68% branch coverage. Formatting, typecheck, lint, test coverage and the production build pass; `npm audit` reports no known vulnerabilities. CI uses the Node version in `.nvmrc` and re-runs these checks on a clean install.
+
+## Production readiness
+
+This repository is currently a synthetic-data demo, not a production inventory system. Before using real facility data, implement and verify authentication, tenant isolation, role-based authorization, durable inventory and approval persistence, append-only audit events, backup/restore, retention controls, and shared abuse limits. Until then, custom dataset analysis is intentionally unavailable in production and transfer decisions remain local demo state only. See the [Supabase SSR setup guide](https://supabase.com/docs/guides/auth/server-side/nextjs), [Supabase Row Level Security guide](https://supabase.com/docs/guides/database/postgres/row-level-security), and the step-by-step deployment checklist below.
+
+### Remaining production setup
+
+1. Create a Supabase project and configure passwordless/SSO sign-in, MFA policy, allowed redirect URLs, and organization onboarding. Do not use the Supabase service-role key in the browser or expose it as a `NEXT_PUBLIC_` variable.
+2. Design and review tenant-owned tables for organizations, memberships, facilities, medicines, batches, consumption, inbound stock, proposals, and audit events. Add and test RLS policies for every exposed table; verify cross-tenant read/write denial with separate test users.
+3. Implement a server-only data-access layer that verifies Supabase claims on each request and checks organization membership and role for every operation. Do not rely on UI visibility, client-provided IDs, or Proxy-only checks.
+4. Persist approval transitions transactionally with idempotency, role checks, append-only actor/timestamp records, and a distinct authorized human approver. Keep purchase/transfer execution outside the application until a separately reviewed integration exists.
+5. Add migrations, automated RLS tests, retention/deletion rules, database backups, and a tested restore procedure. Use de-identified historic data for model backtesting; have pharmacy/supply-chain professionals approve accuracy thresholds and operational procedures.
+6. Configure Supabase URL and publishable key as Vercel environment variables for Preview and Production. Keep all privileged secrets server-side. Add a Vercel Firewall rate-limit rule for API routes, deployment protection for previews, and alerts for errors, latency, and usage/cost.
+7. Keep custom data ingestion and Gemini disabled until authentication, tenant controls, and shared quotas pass review. Then deploy a protected Preview, test login/logout, cross-tenant access denial, approval audit events, API limits, restore, and health/analysis behavior before promoting to Production.
 
 ## API
 

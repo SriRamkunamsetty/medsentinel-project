@@ -17,6 +17,7 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
   });
 
 beforeEach(() => {
+  vi.unstubAllEnvs();
   clearAnalysisCache();
   delete process.env.GEMINI_API_KEY;
 });
@@ -93,6 +94,16 @@ describe('POST /api/analysis', () => {
     const body = await res.json();
     expect(body.analysis.config.horizonDays).toBe(21);
     expect(body.analysis.risks).toHaveLength(9);
+  });
+
+  it('disables unauthenticated custom datasets in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const { POST } = await load<{ POST: Handler }>('@/app/api/analysis/route');
+    const res = await POST(post('/api/analysis', { dataset: dataset() }));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({
+      error: { code: 'production_auth_required' },
+    });
   });
 
   it('requires JSON content type', async () => {
@@ -177,6 +188,19 @@ describe('POST /api/explain', () => {
       await POST(post('/api/explain', { facilityId: 'A', medicineId: 'X' }))
     ).json();
     expect(fallback.source).toBe('rules');
+    vi.unstubAllGlobals();
+  });
+
+  it('does not make billable Gemini calls in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    process.env.GEMINI_API_KEY = 'test-key';
+    const { POST } = await load<{ POST: Handler }>('@/app/api/explain/route');
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await POST(post('/api/explain', { facilityId: 'A', medicineId: 'X' }));
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ source: 'rules' });
+    expect(fetchMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
 

@@ -58,7 +58,7 @@ export async function POST(request: Request) {
   }
 
   const fallback = ruleBasedNarrative(explanation);
-  const apiKey = process.env.GEMINI_API_KEY ?? '';
+  const apiKey = process.env.NODE_ENV === 'production' ? '' : (process.env.GEMINI_API_KEY ?? '');
   const generated = apiKey
     ? await narrateWithGemini(explanation, {
         apiKey,

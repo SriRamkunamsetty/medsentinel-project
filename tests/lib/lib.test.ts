@@ -229,6 +229,22 @@ describe('gemini adapter', () => {
     ).toBeNull();
   });
 
+  it('rejects malformed Gemini response shapes without throwing', async () => {
+    const responses = [
+      '{}',
+      '{"candidates":[null]}',
+      '{"candidates":[{"content":null}]}',
+      '{"candidates":[{"content":{"parts":[null]}}]}',
+    ];
+
+    for (const body of responses) {
+      const fetchImpl = vi.fn(async () => new Response(body, { status: 200 }));
+      await expect(
+        narrateWithGemini(facts, { apiKey: 'k', model: 'gemini-2.5-flash', fetchImpl }),
+      ).resolves.toBeNull();
+    }
+  });
+
   it('caps output length', () => {
     const out = sanitiseModelText('a'.repeat(5000));
     expect(out.length).toBeLessThanOrEqual(700);

@@ -52,6 +52,14 @@ export function GET(request: Request) {
 
 /** POST /api/analysis with `{ dataset, config? }` to analyse your own inventory records. */
 export async function POST(request: Request) {
+  if (process.env.NODE_ENV === 'production') {
+    return apiError(
+      503,
+      'production_auth_required',
+      'Custom dataset analysis is disabled until authenticated, tenant-scoped access is configured.',
+    );
+  }
+
   const limited = enforceRateLimit(postLimiter, request);
   if ('response' in limited) return limited.response;
   if (!isJsonContentType(request)) {
@@ -97,6 +105,16 @@ export async function POST(request: Request) {
     ) {
       return apiError(422, 'invalid_dataset', error.message);
     }
-    return apiError(500, 'internal_error', 'Analysis failed unexpectedly.');
+    const requestId = crypto.randomUUID();
+    console.error(
+      JSON.stringify({
+        event: 'custom_analysis_failed',
+        requestId,
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      }),
+    );
+    return apiError(500, 'internal_error', 'Analysis failed unexpectedly.', undefined, {
+      'X-Request-ID': requestId,
+    });
   }
 }

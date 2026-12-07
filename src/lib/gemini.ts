@@ -52,21 +52,41 @@ export async function narrateWithGemini(
       }),
       signal: AbortSignal.timeout(options.timeoutMs ?? 8000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      console.warn(
+        JSON.stringify({
+          event: 'gemini_narration_failed',
+          reason: 'http_error',
+          status: response.status,
+        }),
+      );
+      return null;
+    }
     const data: unknown = await response.json();
     const text = extractText(data);
     return text ? sanitiseModelText(text) : null;
-  } catch {
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'gemini_narration_failed',
+        reason: 'request_error',
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+      }),
+    );
     return null;
   }
 }
 
 function extractText(data: unknown): string | null {
-  if (typeof data !== 'object' || data === null) return null;
-  const candidates = (data as { candidates?: unknown }).candidates;
-  if (!Array.isArray(candidates)) return null;
-  const parts = (candidates[0] as { content?: { parts?: unknown } } | undefined)?.content?.parts;
-  if (!Array.isArray(parts)) return null;
-  const text = (parts[0] as { text?: unknown } | undefined)?.text;
+  if (!isRecord(data) || !Array.isArray(data.candidates)) return null;
+  const candidate = data.candidates[0];
+  if (!isRecord(candidate) || !isRecord(candidate.content)) return null;
+  const parts = candidate.content.parts;
+  if (!Array.isArray(parts) || !isRecord(parts[0])) return null;
+  const text = parts[0].text;
   return typeof text === 'string' && text.trim() ? text : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
