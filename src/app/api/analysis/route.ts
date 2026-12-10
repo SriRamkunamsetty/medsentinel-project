@@ -1,31 +1,41 @@
-import { analyze } from '@/engine/analyze';
-import { ConfigError } from '@/engine/analyze';
+import { analyze, ConfigError } from '@/engine/analyze';
 import { DatasetIndexError } from '@/engine/context';
-import { isAuthenticationRequired, requireAuthenticatedRequest } from '@/lib/auth';
 import { analyseScenario } from '@/lib/analysis-service';
+import { isAuthenticationRequired, requireAuthenticatedRequest } from '@/lib/auth';
 import {
   apiError,
-  enforceRateLimit,
+  enforceDistributedRateLimit,
   InvalidJsonError,
   isJsonContentType,
   json,
   PayloadTooLargeError,
   readJson,
+  verifySameOrigin,
 } from '@/lib/http';
-import { RateLimiter } from '@/lib/rate-limit';
+import { createDistributedRateLimiter } from '@/lib/rate-limit';
 import { analysisRequestSchema, LIMITS, parseQuery } from '@/lib/schemas';
+import { isRealDataEnabled } from '@/lib/supabase/config';
+import { requireOrgContext, toTenantErrorResponse } from '@/lib/tenant';
 
 export const dynamic = 'force-dynamic';
 
-const getLimiter = new RateLimiter(60, 60_000);
-const postLimiter = new RateLimiter(10, 60_000);
+const getLimiter = createDistributedRateLimiter({
+  prefix: 'analysis-get',
+  limit: 60,
+  windowMs: 60_000,
+});
+const postLimiter = createDistributedRateLimiter({
+  prefix: 'analysis-post',
+  limit: 10,
+  windowMs: 60_000,
+});
 
 /** GET /api/analysis?scenario=example|network&horizon=7|14|21|30&demand=50..300 */
 export async function GET(request: Request) {
   const authResponse = await requireAuthenticatedRequest();
   if (authResponse) return authResponse;
 
-  const limited = enforceRateLimit(getLimiter, request);
+  const limited = await enforceDistributedRateLimit(getLimiter, request);
   if ('response' in limited) return limited.response;
 
   const raw = Object.fromEntries(new URL(request.url).searchParams);
@@ -60,18 +70,29 @@ export async function GET(request: Request) {
 
 /** POST /api/analysis with `{ dataset, config? }` to analyse your own inventory records. */
 export async function POST(request: Request) {
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' && !isRealDataEnabled()) {
     return apiError(
       503,
       'production_auth_required',
-      'Custom dataset analysis is disabled until authenticated, tenant-scoped access is configured.',
+      'Custom dataset analysis is disabled until authenticated, tenant-scoped access and clinical validation are enabled.',
     );
   }
 
-  const authResponse = await requireAuthenticatedRequest();
-  if (authResponse) return authResponse;
+  const originError = verifySameOrigin(request);
+  if (originError) return originError;
 
-  const limited = enforceRateLimit(postLimiter, request);
+  if (process.env.NODE_ENV === 'production') {
+    try {
+      await requireOrgContext({ allowedRoles: ['pharmacist', 'admin'] });
+    } catch (error) {
+      return toTenantErrorResponse(error);
+    }
+  } else {
+    const authResponse = await requireAuthenticatedRequest();
+    if (authResponse) return authResponse;
+  }
+
+  const limited = await enforceDistributedRateLimit(postLimiter, request);
   if ('response' in limited) return limited.response;
   if (!isJsonContentType(request)) {
     return apiError(415, 'unsupported_media_type', 'Send the request as application/json.');

@@ -198,6 +198,8 @@ main:focus {
 }
 
 select,
+input[type='email'],
+input[type='text'],
 input[type='range'] {
   width: 100%;
   min-height: 44px;
@@ -215,6 +217,10 @@ input[type='range'] {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
   font: inherit;
   font-weight: 600;
   min-height: 44px;

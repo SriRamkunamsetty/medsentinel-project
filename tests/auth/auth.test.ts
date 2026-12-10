@@ -16,6 +16,8 @@ vi.mock('next/navigation', () => ({
 }));
 
 import { GET as authCallback } from '@/app/auth/callback/route';
+import { startTotpEnrollment, verifyTotpCode } from '@/app/auth/mfa/actions';
+import MfaPage from '@/app/auth/mfa/page';
 import { sendSignInLink, signOut } from '@/app/login/actions';
 import LoginPage from '@/app/login/page';
 import HomePage from '@/app/page';
@@ -28,6 +30,10 @@ import {
 const authenticatedClient = (
   claims: Record<string, unknown> | null,
   error: Error | null = null,
+  aal: { currentLevel: 'aal1' | 'aal2'; nextLevel: 'aal1' | 'aal2' } = {
+    currentLevel: claims?.aal === 'aal2' ? 'aal2' : 'aal1',
+    nextLevel: claims?.aal === 'aal2' ? 'aal2' : 'aal1',
+  },
 ) => ({
   auth: {
     getClaims: vi.fn(
@@ -36,6 +42,34 @@ const authenticatedClient = (
         error: Error | null;
       }> => ({ data: { claims }, error }),
     ),
+    mfa: {
+      getAuthenticatorAssuranceLevel: vi.fn(async () => ({
+        data: {
+          currentLevel: aal.currentLevel,
+          nextLevel: aal.nextLevel,
+          currentAuthenticationMethods: [],
+        },
+        error: null,
+      })),
+      listFactors: vi.fn(async () => ({
+        data: { all: [], totp: [], phone: [], webauthn: [] },
+        error: null,
+      })),
+      enroll: vi.fn(async () => ({
+        data: {
+          id: '11111111-1111-4111-8111-111111111111',
+          type: 'totp',
+          totp: {
+            qr_code: 'data:image/svg+xml;utf-8,<svg></svg>',
+            secret: 'ABCDEF123456',
+            uri: 'otpauth://totp/MedSentinel?secret=ABCDEF123456',
+          },
+        },
+        error: null,
+      })),
+      challengeAndVerify: vi.fn(async () => ({ data: { access_token: 't' }, error: null })),
+      unenroll: vi.fn(async () => ({ data: { id: 'f1' }, error: null })),
+    },
     signInWithOtp: vi.fn(async (): Promise<{ error: Error | null }> => ({ error: null })),
     signOut: vi.fn(async (): Promise<{ error: Error | null }> => ({ error: null })),
     exchangeCodeForSession: vi.fn(async (): Promise<{ error: Error | null }> => ({ error: null })),
@@ -71,9 +105,27 @@ describe('authentication guards', () => {
 
   it('returns a verified subject and rejects missing or invalid claims', async () => {
     setSupabaseEnv();
-    const client = authenticatedClient({ sub: 'user-123' });
+    const client = authenticatedClient({ sub: 'user-123', aal: 'aal2' });
     mocks.createSupabaseServerClient.mockResolvedValue(client);
-    await expect(getAuthenticatedUser()).resolves.toEqual({ id: 'user-123' });
+    await expect(getAuthenticatedUser()).resolves.toEqual({
+      id: 'user-123',
+      aal: 'aal2',
+      mfaStatus: 'verified',
+    });
+
+    client.auth.getClaims.mockResolvedValueOnce({
+      data: { claims: { sub: 'user-123', aal: 'aal1' } },
+      error: null,
+    });
+    client.auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({
+      data: { currentLevel: 'aal1', nextLevel: 'aal2', currentAuthenticationMethods: [] },
+      error: null,
+    });
+    await expect(getAuthenticatedUser()).resolves.toEqual({
+      id: 'user-123',
+      aal: 'aal1',
+      mfaStatus: 'verify_required',
+    });
 
     client.auth.getClaims.mockResolvedValueOnce({ data: { claims: {} }, error: null });
     await expect(getAuthenticatedUser()).resolves.toBeNull();
@@ -97,7 +149,15 @@ describe('authentication guards', () => {
     const anonymous = await requireAuthenticatedRequest();
     expect(anonymous?.status).toBe(401);
 
-    mocks.createSupabaseServerClient.mockResolvedValue(authenticatedClient({ sub: 'user-123' }));
+    mocks.createSupabaseServerClient.mockResolvedValue(
+      authenticatedClient({ sub: 'user-123', aal: 'aal1' }),
+    );
+    const aal1 = await requireAuthenticatedRequest();
+    expect(aal1?.status).toBe(403);
+
+    mocks.createSupabaseServerClient.mockResolvedValue(
+      authenticatedClient({ sub: 'user-123', aal: 'aal2' }),
+    );
     await expect(requireAuthenticatedRequest()).resolves.toBeNull();
   });
 });
@@ -175,7 +235,15 @@ describe('auth callback and guarded home page', () => {
       'https://medsentinel.example/login?status=unavailable',
     );
 
-    client.auth.exchangeCodeForSession.mockResolvedValueOnce({ error: null });
+    const mfaClient = authenticatedClient({ sub: 'user-123', aal: 'aal1' });
+    mocks.createSupabaseServerClient.mockResolvedValue(mfaClient);
+    const mfaRedirect = await authCallback(
+      new NextRequest('https://medsentinel.example/auth/callback?code=valid'),
+    );
+    expect(mfaRedirect.headers.get('location')).toBe('https://medsentinel.example/auth/mfa');
+
+    const verifiedClient = authenticatedClient({ sub: 'user-123', aal: 'aal2' });
+    mocks.createSupabaseServerClient.mockResolvedValue(verifiedClient);
     const success = await authCallback(
       new NextRequest('https://medsentinel.example/auth/callback?code=valid'),
     );
@@ -195,7 +263,16 @@ describe('auth callback and guarded home page', () => {
       'redirect:/login',
     );
 
-    mocks.createSupabaseServerClient.mockResolvedValue(authenticatedClient({ sub: 'user-123' }));
+    mocks.createSupabaseServerClient.mockResolvedValue(
+      authenticatedClient({ sub: 'user-123', aal: 'aal1' }),
+    );
+    await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      'redirect:/auth/mfa',
+    );
+
+    mocks.createSupabaseServerClient.mockResolvedValue(
+      authenticatedClient({ sub: 'user-123', aal: 'aal2' }),
+    );
     const page = await HomePage({ searchParams: Promise.resolve({}) });
     expect(page.props.authenticated).toBe(true);
   });
@@ -209,5 +286,88 @@ describe('login page notices', () => {
       LoginPage({ searchParams: Promise.resolve({ status: 'setup' }) }),
     ).resolves.toBeDefined();
     await expect(LoginPage({ searchParams: Promise.resolve({}) })).resolves.toBeDefined();
+  });
+});
+
+describe('MFA enrollment and verification', () => {
+  it('enrolls a TOTP factor, cleans stale unverified factors, and verifies 6-digit codes', async () => {
+    await expect(startTotpEnrollment()).rejects.toThrow('redirect:/login?status=setup');
+
+    setSupabaseEnv();
+    const client = authenticatedClient({ sub: 'user-123', aal: 'aal1' });
+    client.auth.mfa.listFactors.mockResolvedValueOnce({
+      data: {
+        all: [{ id: 'stale-1', factor_type: 'totp', status: 'unverified' }] as never,
+        totp: [],
+        phone: [],
+        webauthn: [],
+      },
+      error: null,
+    });
+    mocks.createSupabaseServerClient.mockResolvedValue(client);
+
+    const enrolled = await startTotpEnrollment();
+    expect(client.auth.mfa.unenroll).toHaveBeenCalledWith({ factorId: 'stale-1' });
+    expect(enrolled.enrollment?.factorId).toBe('11111111-1111-4111-8111-111111111111');
+    expect(enrolled.enrollment?.qrCodeDataUri).toMatch(/^data:image\/svg\+xml/);
+
+    client.auth.mfa.enroll.mockResolvedValueOnce({
+      data: {
+        id: '11111111-1111-4111-8111-111111111111',
+        type: 'totp',
+        totp: { qr_code: 'javascript:alert(1)', secret: 'S', uri: 'otpauth://totp/x' },
+      },
+      error: null,
+    });
+    const unsafeQr = await startTotpEnrollment();
+    expect(unsafeQr.error).toMatch(/rejected/);
+
+    const missingFactor = new FormData();
+    missingFactor.set('code', '123456');
+    expect((await verifyTotpCode({}, missingFactor)).error).toMatch(/Start authenticator setup/);
+
+    const badCode = new FormData();
+    badCode.set('factorId', '11111111-1111-4111-8111-111111111111');
+    badCode.set('code', '12ab');
+    const invalidResult = await verifyTotpCode({}, badCode);
+    expect(invalidResult.error).toMatch(/6-digit/);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    client.auth.mfa.challengeAndVerify.mockResolvedValueOnce({
+      data: null as never,
+      error: new Error('invalid code') as never,
+    });
+    const goodCode = new FormData();
+    goodCode.set('factorId', '11111111-1111-4111-8111-111111111111');
+    goodCode.set('code', '123456');
+    const failedVerify = await verifyTotpCode({}, goodCode);
+    expect(failedVerify.error).toMatch(/not accepted/);
+    expect(warn).toHaveBeenCalled();
+
+    await expect(verifyTotpCode({}, goodCode)).rejects.toThrow('redirect:/');
+  });
+
+  it('renders MfaPage in enroll, verify, and verified modes', async () => {
+    await expect(MfaPage()).rejects.toThrow('redirect:/login?status=setup');
+
+    setSupabaseEnv();
+    const client = authenticatedClient({ sub: 'user-123', aal: 'aal1' });
+    mocks.createSupabaseServerClient.mockResolvedValue(client);
+    await expect(MfaPage()).resolves.toBeDefined();
+
+    client.auth.mfa.listFactors.mockResolvedValueOnce({
+      data: {
+        all: [],
+        totp: [{ id: 'f-verified', status: 'verified' }] as never,
+        phone: [],
+        webauthn: [],
+      },
+      error: null,
+    });
+    await expect(MfaPage()).resolves.toBeDefined();
+
+    const verifiedClient = authenticatedClient({ sub: 'user-123', aal: 'aal2' });
+    mocks.createSupabaseServerClient.mockResolvedValue(verifiedClient);
+    await expect(MfaPage()).resolves.toBeDefined();
   });
 });

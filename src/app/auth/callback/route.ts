@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { getAuthenticatedUser, isMfaEnforced } from '@/lib/auth';
 import { getPublicSiteUrl, isSupabaseConfigured } from '@/lib/supabase/config';
+import { createSupabaseServerClient } from '@/lib/supabase/server';
 
 export async function GET(request: NextRequest) {
   const siteUrl = getPublicSiteUrl();
@@ -21,6 +22,13 @@ export async function GET(request: NextRequest) {
       }),
     );
     return NextResponse.redirect(new URL('/login?status=unavailable', siteUrl));
+  }
+
+  if (isMfaEnforced()) {
+    const user = await getAuthenticatedUser();
+    if (!user || user.mfaStatus !== 'verified') {
+      return NextResponse.redirect(new URL('/auth/mfa', siteUrl));
+    }
   }
 
   return NextResponse.redirect(new URL('/', siteUrl));
