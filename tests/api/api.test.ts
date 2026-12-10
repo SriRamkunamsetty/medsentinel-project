@@ -2,6 +2,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildScenario } from '@/data/simulated';
 import { clearAnalysisCache } from '@/lib/analysis-service';
 
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: vi.fn(async () => ({
+    auth: {
+      getClaims: vi.fn(async () => ({
+        data: { claims: { sub: 'test-user' } },
+        error: null,
+      })),
+    },
+  })),
+}));
+
 type Handler = (req: Request) => Response | Promise<Response>;
 const load = async <T>(path: string): Promise<T> => {
   vi.resetModules(); // fresh in-memory rate limiter per test file section
@@ -20,6 +31,9 @@ beforeEach(() => {
   vi.unstubAllEnvs();
   clearAnalysisCache();
   delete process.env.GEMINI_API_KEY;
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+  delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  delete process.env.NEXT_PUBLIC_SITE_URL;
 });
 
 describe('GET /api/health', () => {
@@ -33,6 +47,22 @@ describe('GET /api/health', () => {
 });
 
 describe('GET /api/analysis', () => {
+  it('fails closed in production until Supabase authentication is configured', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const { GET } = await load<{ GET: Handler }>('@/app/api/analysis/route');
+    const res = await GET(new Request(url('/api/analysis')));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({
+      error: { code: 'auth_not_configured' },
+    });
+
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://project.supabase.co');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'publishable-key');
+    const authenticated = await GET(new Request(url('/api/analysis')));
+    expect(authenticated.status).toBe(200);
+    expect(authenticated.headers.get('cache-control')).toBe('private, no-store');
+  });
+
   it('returns the default analysis with cache headers', async () => {
     const { GET } = await load<{ GET: Handler }>('@/app/api/analysis/route');
     const res = await GET(new Request(url('/api/analysis')));
@@ -198,8 +228,10 @@ describe('POST /api/explain', () => {
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const result = await POST(post('/api/explain', { facilityId: 'A', medicineId: 'X' }));
-    expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ source: 'rules' });
+    expect(result.status).toBe(503);
+    expect(await result.json()).toMatchObject({
+      error: { code: 'auth_not_configured' },
+    });
     expect(fetchMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
@@ -241,14 +273,14 @@ describe('content security proxy', () => {
   it('sets a nonce-based CSP that forbids inline scripts, framing and plugins', async () => {
     const { NextRequest } = await import('next/server');
     const { proxy } = await import('@/proxy');
-    const res = proxy(new NextRequest('http://localhost/'));
+    const res = await proxy(new NextRequest('http://localhost/'));
     const csp = res.headers.get('content-security-policy') ?? '';
     expect(csp).toMatch(/script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'strict-dynamic'/);
     expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("default-src 'self'");
-    const second = proxy(new NextRequest('http://localhost/')).headers.get(
+    const second = (await proxy(new NextRequest('http://localhost/'))).headers.get(
       'content-security-policy',
     );
     expect(second).not.toBe(csp); // fresh nonce per request

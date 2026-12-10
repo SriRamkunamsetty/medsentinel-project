@@ -1,4 +1,6 @@
+import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { getSupabaseConfig } from '@/lib/supabase/config';
 
 /**
  * Per-request nonce-based Content-Security-Policy.
@@ -6,7 +8,7 @@ import { NextResponse, type NextRequest } from 'next/server';
  * `strict-dynamic` lets Next.js's own bundles load while blocking any injected inline or
  * third-party script. The app loads no external fonts, scripts or images.
  */
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
   const isDev = process.env.NODE_ENV === 'development';
 
@@ -28,7 +30,30 @@ export function proxy(request: NextRequest) {
   requestHeaders.set('x-nonce', nonce);
   requestHeaders.set('Content-Security-Policy', csp);
 
-  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  let response = NextResponse.next({ request: { headers: requestHeaders } });
+  const supabaseConfig = getSupabaseConfig();
+  if (supabaseConfig) {
+    const supabase = createServerClient(supabaseConfig.url, supabaseConfig.publishableKey, {
+      cookies: {
+        getAll() {
+          return request.cookies.getAll();
+        },
+        setAll(cookiesToSet, headers) {
+          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
+          requestHeaders.set('cookie', request.cookies.toString());
+          response = NextResponse.next({ request: { headers: requestHeaders } });
+          cookiesToSet.forEach(({ name, value, options }) => {
+            response.cookies.set(name, value, options);
+          });
+          for (const [name, value] of Object.entries(headers)) {
+            response.headers.set(name, value);
+          }
+        },
+      },
+    });
+    await supabase.auth.getClaims();
+  }
+
   response.headers.set('Content-Security-Policy', csp);
   return response;
 }
@@ -36,7 +61,7 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: '/((?!api|_next/static|_next/image|favicon.ico).*)',
+      source: '/((?!_next/static|_next/image|favicon.ico).*)',
       missing: [
         { type: 'header', key: 'next-router-prefetch' },
         { type: 'header', key: 'purpose', value: 'prefetch' },
