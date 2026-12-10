@@ -1,4 +1,5 @@
 import { analyseScenario } from '@/lib/analysis-service';
+import { requireAuthenticatedRequest } from '@/lib/auth';
 import {
   apiError,
   enforceRateLimit,
@@ -26,6 +27,9 @@ const MAX_BODY_BYTES = 2_000;
  * error, the response uses the rule-based narrative and says so in `source`.
  */
 export async function POST(request: Request) {
+  const authResponse = await requireAuthenticatedRequest();
+  if (authResponse) return authResponse;
+
   const limited = enforceRateLimit(limiter, request);
   if ('response' in limited) return limited.response;
   if (!isJsonContentType(request)) {

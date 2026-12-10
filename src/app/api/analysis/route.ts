@@ -1,6 +1,7 @@
 import { analyze } from '@/engine/analyze';
 import { ConfigError } from '@/engine/analyze';
 import { DatasetIndexError } from '@/engine/context';
+import { isAuthenticationRequired, requireAuthenticatedRequest } from '@/lib/auth';
 import { analyseScenario } from '@/lib/analysis-service';
 import {
   apiError,
@@ -20,7 +21,10 @@ const getLimiter = new RateLimiter(60, 60_000);
 const postLimiter = new RateLimiter(10, 60_000);
 
 /** GET /api/analysis?scenario=example|network&horizon=7|14|21|30&demand=50..300 */
-export function GET(request: Request) {
+export async function GET(request: Request) {
+  const authResponse = await requireAuthenticatedRequest();
+  if (authResponse) return authResponse;
+
   const limited = enforceRateLimit(getLimiter, request);
   if ('response' in limited) return limited.response;
 
@@ -46,7 +50,11 @@ export function GET(request: Request) {
       medicines: dataset.medicines.map((m) => ({ id: m.id, name: m.name })),
       analysis,
     },
-    { cache: 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' },
+    {
+      cache: isAuthenticationRequired()
+        ? 'private, no-store'
+        : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
+    },
   );
 }
 
@@ -59,6 +67,9 @@ export async function POST(request: Request) {
       'Custom dataset analysis is disabled until authenticated, tenant-scoped access is configured.',
     );
   }
+
+  const authResponse = await requireAuthenticatedRequest();
+  if (authResponse) return authResponse;
 
   const limited = enforceRateLimit(postLimiter, request);
   if ('response' in limited) return limited.response;

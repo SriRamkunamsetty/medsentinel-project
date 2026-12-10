@@ -2,6 +2,7 @@ import type { AnalysisResult } from '@/domain/analysis';
 import type { Dataset } from '@/domain/types';
 import { namesOf } from '@/lib/format';
 import type { AnalysisQuery } from '@/lib/schemas';
+import { signOut } from '@/app/login/actions';
 import { ExpiryTable } from './ExpiryTable';
 import { Explanations } from './Explanations';
 import { ProcurementTable } from './ProcurementTable';
@@ -15,9 +16,16 @@ interface DashboardProps {
   readonly analysis: AnalysisResult;
   readonly query: AnalysisQuery;
   readonly usedDefaults: boolean;
+  readonly authenticated?: boolean;
 }
 
-export function Dashboard({ dataset, analysis, query, usedDefaults }: DashboardProps) {
+export function Dashboard({
+  dataset,
+  analysis,
+  query,
+  usedDefaults,
+  authenticated = false,
+}: DashboardProps) {
   const names = namesOf(dataset);
   return (
     <>
@@ -27,6 +35,13 @@ export function Dashboard({ dataset, analysis, query, usedDefaults }: DashboardP
           Spot medicine shortages and expiring stock before they happen, and move or buy stock in
           time. Built for pharmacists and district health managers.
         </p>
+        {authenticated && (
+          <form action={signOut}>
+            <button className="btn btn--secondary" type="submit">
+              Sign out
+            </button>
+          </form>
+        )}
       </header>
       <main id="main" tabIndex={-1}>
         {usedDefaults && (

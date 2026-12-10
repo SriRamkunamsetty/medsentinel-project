@@ -8,6 +8,7 @@ import { coverText, formatInr, formatUnits, namesOf, plural } from '@/lib/format
 import { narrateWithGemini, sanitiseModelText } from '@/lib/gemini';
 import { ruleBasedNarrative } from '@/lib/narrative';
 import { RateLimiter } from '@/lib/rate-limit';
+import { getPublicSiteUrl, getSupabaseConfig } from '@/lib/supabase/config';
 import {
   analysisRequestSchema,
   datasetSchema,
@@ -64,6 +65,36 @@ describe('rate limiter', () => {
     for (let i = 0; i < 500; i++) rl.check(`ip-${i}`, i);
     const internal = rl as unknown as { buckets: Map<string, unknown> };
     expect(internal.buckets.size).toBeLessThanOrEqual(50);
+  });
+});
+
+describe('Supabase configuration', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('requires both the project URL and publishable key', () => {
+    expect(getSupabaseConfig()).toBeNull();
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://project.supabase.co');
+    expect(getSupabaseConfig()).toBeNull();
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'publishable-key');
+    expect(getSupabaseConfig()).toEqual({
+      url: 'https://project.supabase.co',
+      publishableKey: 'publishable-key',
+    });
+  });
+
+  it('rejects insecure remote URLs and does not trust URL credentials', () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'publishable-key');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'http://project.supabase.co');
+    expect(() => getSupabaseConfig()).toThrow('must use HTTPS');
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://user:pass@project.supabase.co');
+    expect(() => getSupabaseConfig()).toThrow('must not contain credentials');
+  });
+
+  it('accepts a configured secure site URL and rejects insecure remote URLs', () => {
+    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'https://medsentinel.example');
+    expect(getPublicSiteUrl()).toBe('https://medsentinel.example');
+    vi.stubEnv('NEXT_PUBLIC_SITE_URL', 'http://medsentinel.example');
+    expect(() => getPublicSiteUrl()).toThrow('must use HTTPS');
   });
 });
 
