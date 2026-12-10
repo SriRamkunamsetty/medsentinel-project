@@ -5,6 +5,7 @@ import { axe, toHaveNoViolations } from 'jest-axe';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Dashboard } from '@/components/Dashboard';
 import { ExplainButton } from '@/components/ExplainButton';
+import { MfaForm } from '@/components/MfaForm';
 import { Sparkline } from '@/components/Sparkline';
 import { TransferProposals } from '@/components/TransferProposals';
 import { analyseScenario } from '@/lib/analysis-service';
@@ -251,5 +252,26 @@ describe('ExplainButton', () => {
     await screen.findByText(/alert\(1\)/);
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('script')).toBeNull();
+  });
+});
+
+vi.mock('@/app/auth/mfa/actions', () => ({
+  startTotpEnrollment: vi.fn(async () => ({})),
+  verifyTotpCode: vi.fn(async () => ({})),
+}));
+
+describe('MfaForm accessibility', () => {
+  it('renders enroll, verify, and verified states cleanly without axe violations', async () => {
+    const { container, rerender } = render(<MfaForm mode="enroll" />);
+    expect(screen.getByRole('button', { name: /Set up authenticator app/i })).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+
+    rerender(<MfaForm mode="verify" verifiedFactorId="11111111-1111-4111-8111-111111111111" />);
+    expect(screen.getByLabelText(/6-digit authenticator code/i)).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+
+    rerender(<MfaForm mode="verified" />);
+    expect(screen.getByRole('status')).toHaveTextContent(/AAL2/);
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

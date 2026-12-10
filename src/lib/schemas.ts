@@ -165,3 +165,20 @@ export const explainRequestSchema = z
     demand: z.number().int().min(DEMAND_MIN_PERCENT).max(DEMAND_MAX_PERCENT).default(100),
   })
   .strict();
+
+export const orgScopedQuerySchema = z.object({
+  orgId: z.preprocess(firstValue, z.uuid().optional()),
+});
+
+export const proposalDecisionSchema = z
+  .object({
+    orgId: z.uuid().optional(),
+    decision: z.enum(['approved', 'rejected']),
+    reason: z.string().trim().max(500).optional(),
+    idempotencyKey: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9_-]{8,128}$/, 'idempotencyKey must be 8-128 safe characters'),
+    expectedVersion: z.number().int().min(1).max(1_000_000),
+  })
+  .strict();

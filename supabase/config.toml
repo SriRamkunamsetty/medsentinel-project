@@ -1,0 +1,38 @@
+# Supabase CLI configuration for local development and schema verification.
+# Do not store secrets in this file. Production auth settings (SMTP, redirect URLs,
+# region, and MFA policy) must also be verified in the hosted Supabase Dashboard.
+
+project_id = "medsentinel"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public"]
+extra_search_path = ["public"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 17
+
+[auth]
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/auth/callback"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+refresh_token_reuse_interval = 10
+# Invitation-only: public self-registration is disabled.
+enable_signup = false
+enable_anonymous_sign_ins = false
+
+[auth.email]
+enable_signup = false
+enable_confirmations = true
+otp_expiry = 900
+
+[auth.mfa]
+max_enrolled_factors = 10
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true

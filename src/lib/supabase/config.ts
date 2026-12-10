@@ -47,3 +47,8 @@ export function getPublicSiteUrl(): string | null {
   }
   return url.origin;
 }
+
+/** Real clinical/facility inventory remains disabled unless explicitly opted in alongside configured auth. */
+export function isRealDataEnabled(): boolean {
+  return process.env.REAL_DATA_MODE === 'true' && isSupabaseConfigured();
+}

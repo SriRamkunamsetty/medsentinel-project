@@ -2,13 +2,28 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildScenario } from '@/data/simulated';
 import { clearAnalysisCache } from '@/lib/analysis-service';
 
+const authMocks = vi.hoisted(() => ({
+  aal: 'aal2' as 'aal1' | 'aal2',
+  nextLevel: 'aal2' as 'aal1' | 'aal2',
+}));
+
 vi.mock('@/lib/supabase/server', () => ({
   createSupabaseServerClient: vi.fn(async () => ({
     auth: {
       getClaims: vi.fn(async () => ({
-        data: { claims: { sub: 'test-user' } },
+        data: { claims: { sub: 'test-user', aal: authMocks.aal } },
         error: null,
       })),
+      mfa: {
+        getAuthenticatorAssuranceLevel: vi.fn(async () => ({
+          data: {
+            currentLevel: authMocks.aal,
+            nextLevel: authMocks.nextLevel,
+            currentAuthenticationMethods: [],
+          },
+          error: null,
+        })),
+      },
     },
   })),
 }));
@@ -30,6 +45,8 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
 beforeEach(() => {
   vi.unstubAllEnvs();
   clearAnalysisCache();
+  authMocks.aal = 'aal2';
+  authMocks.nextLevel = 'aal2';
   delete process.env.GEMINI_API_KEY;
   delete process.env.NEXT_PUBLIC_SUPABASE_URL;
   delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -58,6 +75,14 @@ describe('GET /api/analysis', () => {
 
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://project.supabase.co');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'publishable-key');
+    authMocks.aal = 'aal1';
+    const mfaRequired = await GET(new Request(url('/api/analysis')));
+    expect(mfaRequired.status).toBe(403);
+    expect(await mfaRequired.json()).toMatchObject({
+      error: { code: 'mfa_required' },
+    });
+
+    authMocks.aal = 'aal2';
     const authenticated = await GET(new Request(url('/api/analysis')));
     expect(authenticated.status).toBe(200);
     expect(authenticated.headers.get('cache-control')).toBe('private, no-store');

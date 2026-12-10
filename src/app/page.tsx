@@ -1,8 +1,8 @@
 import { redirect } from 'next/navigation';
 import { Dashboard } from '@/components/Dashboard';
 import { analyseScenario } from '@/lib/analysis-service';
+import { getAuthenticatedUser, isAuthenticationRequired, isMfaEnforced } from '@/lib/auth';
 import { DEFAULT_QUERY, parseQuery } from '@/lib/schemas';
-import { getAuthenticatedUser, isAuthenticationRequired } from '@/lib/auth';
 import { getPublicSiteUrl, isSupabaseConfigured } from '@/lib/supabase/config';
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -15,7 +15,9 @@ export default async function HomePage({ searchParams }: { searchParams: SearchP
     if (!isSupabaseConfigured() || !getPublicSiteUrl()) {
       redirect('/login?status=setup');
     }
-    if (!(await getAuthenticatedUser())) redirect('/login');
+    const user = await getAuthenticatedUser();
+    if (!user) redirect('/login');
+    if (isMfaEnforced() && user.mfaStatus !== 'verified') redirect('/auth/mfa');
   }
 
   const parsed = parseQuery(await searchParams);

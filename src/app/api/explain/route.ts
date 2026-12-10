@@ -1,22 +1,27 @@
 import { analyseScenario } from '@/lib/analysis-service';
 import { requireAuthenticatedRequest } from '@/lib/auth';
+import { narrateWithGemini } from '@/lib/gemini';
 import {
   apiError,
-  enforceRateLimit,
+  enforceDistributedRateLimit,
   InvalidJsonError,
   isJsonContentType,
   json,
   PayloadTooLargeError,
   readJson,
+  verifySameOrigin,
 } from '@/lib/http';
-import { narrateWithGemini } from '@/lib/gemini';
 import { ruleBasedNarrative } from '@/lib/narrative';
-import { RateLimiter } from '@/lib/rate-limit';
+import { createDistributedRateLimiter } from '@/lib/rate-limit';
 import { explainRequestSchema } from '@/lib/schemas';
 
 export const dynamic = 'force-dynamic';
 
-const limiter = new RateLimiter(20, 60_000);
+const limiter = createDistributedRateLimiter({
+  prefix: 'explain-post',
+  limit: 20,
+  windowMs: 60_000,
+});
 const MAX_BODY_BYTES = 2_000;
 
 /**
@@ -27,10 +32,13 @@ const MAX_BODY_BYTES = 2_000;
  * error, the response uses the rule-based narrative and says so in `source`.
  */
 export async function POST(request: Request) {
+  const originError = verifySameOrigin(request);
+  if (originError) return originError;
+
   const authResponse = await requireAuthenticatedRequest();
   if (authResponse) return authResponse;
 
-  const limited = enforceRateLimit(limiter, request);
+  const limited = await enforceDistributedRateLimit(limiter, request);
   if ('response' in limited) return limited.response;
   if (!isJsonContentType(request)) {
     return apiError(415, 'unsupported_media_type', 'Send the request as application/json.');

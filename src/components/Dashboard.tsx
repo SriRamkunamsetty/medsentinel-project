@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { AnalysisResult } from '@/domain/analysis';
 import type { Dataset } from '@/domain/types';
 import { namesOf } from '@/lib/format';
@@ -36,11 +37,16 @@ export function Dashboard({
           time. Built for pharmacists and district health managers.
         </p>
         {authenticated && (
-          <form action={signOut}>
-            <button className="btn btn--secondary" type="submit">
-              Sign out
-            </button>
-          </form>
+          <nav aria-label="Account controls" className="btn-row">
+            <Link className="btn btn--secondary" href="/auth/mfa">
+              MFA security (AAL2)
+            </Link>
+            <form action={signOut}>
+              <button className="btn btn--secondary" type="submit">
+                Sign out
+              </button>
+            </form>
+          </nav>
         )}
       </header>
       <main id="main" tabIndex={-1}>
@@ -60,7 +66,8 @@ export function Dashboard({
       <footer className="site-footer">
         <p className="hint">
           All inventory, consumption and facility data here is simulated. Forecasts are decision
-          support: a qualified pharmacist must approve every transfer and purchase.
+          support: a qualified pharmacist must approve every transfer and purchase. Automated
+          execution remains disabled until external review.
         </p>
       </footer>
     </>

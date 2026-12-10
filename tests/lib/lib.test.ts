@@ -5,9 +5,10 @@ import { analyze } from '@/engine/analyze';
 import { analyseScenario, clearAnalysisCache } from '@/lib/analysis-service';
 import { csvCell, toCsv } from '@/lib/csv';
 import { coverText, formatInr, formatUnits, namesOf, plural } from '@/lib/format';
+import { verifySameOrigin } from '@/lib/http';
 import { narrateWithGemini, sanitiseModelText } from '@/lib/gemini';
 import { ruleBasedNarrative } from '@/lib/narrative';
-import { RateLimiter } from '@/lib/rate-limit';
+import { RateLimiter, createDistributedRateLimiter } from '@/lib/rate-limit';
 import { getPublicSiteUrl, getSupabaseConfig } from '@/lib/supabase/config';
 import {
   analysisRequestSchema,
@@ -65,6 +66,65 @@ describe('rate limiter', () => {
     for (let i = 0; i < 500; i++) rl.check(`ip-${i}`, i);
     const internal = rl as unknown as { buckets: Map<string, unknown> };
     expect(internal.buckets.size).toBeLessThanOrEqual(50);
+  });
+
+  it('supports Upstash Redis REST distributed rate limiting with graceful fallback', async () => {
+    vi.stubEnv('RATE_LIMIT_BACKEND', 'upstash');
+    vi.stubEnv('UPSTASH_REDIS_REST_URL', 'https://redis.example.upstash.io');
+    vi.stubEnv('UPSTASH_REDIS_REST_TOKEN', 'secret-token');
+
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify([{ result: 2 }, { result: 1 }]), { status: 200 }),
+    );
+    const limiter = createDistributedRateLimiter({
+      prefix: 'test',
+      limit: 5,
+      windowMs: 60_000,
+      fetchImpl,
+    });
+    const ok = await limiter.check('1.2.3.4');
+    expect(ok.allowed).toBe(true);
+    expect(ok.remaining).toBe(3);
+
+    const failImpl = vi.fn(async () => new Response('err', { status: 500 }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fallbackLimiter = createDistributedRateLimiter({
+      prefix: 'test',
+      limit: 2,
+      windowMs: 60_000,
+      fetchImpl: failImpl,
+    });
+    const fallback = await fallbackLimiter.check('1.2.3.4');
+    expect(fallback.allowed).toBe(true);
+    expect(warn).toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it('verifies same-origin requests across origin, referer, and fetch metadata headers', () => {
+    expect(
+      verifySameOrigin(
+        new Request('http://localhost/api/test', {
+          method: 'POST',
+          headers: { origin: 'not a url' },
+        }),
+      )?.status,
+    ).toBe(403);
+    expect(
+      verifySameOrigin(
+        new Request('http://localhost/api/test', {
+          method: 'POST',
+          headers: { referer: 'https://evil.example/page' },
+        }),
+      )?.status,
+    ).toBe(403);
+    expect(
+      verifySameOrigin(
+        new Request('http://localhost/api/test', {
+          method: 'POST',
+          headers: { referer: 'http://localhost/dashboard' },
+        }),
+      ),
+    ).toBeNull();
   });
 });
 

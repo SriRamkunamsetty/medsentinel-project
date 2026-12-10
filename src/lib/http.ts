@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import type { RateLimiter, RateLimitResult } from './rate-limit';
+import type { AsyncRateLimiter, RateLimitResult, RateLimiter } from './rate-limit';
+import { getPublicSiteUrl } from './supabase/config';
 
 export interface ApiErrorBody {
   readonly error: { readonly code: string; readonly message: string; readonly details?: unknown };
@@ -32,17 +33,71 @@ export function clientKey(request: Request): string {
   return (forwarded || real || 'anonymous').slice(0, 64);
 }
 
+function rateLimitedResponse(result: RateLimitResult): NextResponse {
+  return apiError(429, 'rate_limited', 'Too many requests. Please slow down.', undefined, {
+    'Retry-After': String(result.retryAfterSeconds),
+  });
+}
+
 export function enforceRateLimit(
   limiter: RateLimiter,
   request: Request,
 ): { response: NextResponse } | { result: RateLimitResult } {
   const result = limiter.check(clientKey(request));
-  if (result.allowed) return { result };
-  return {
-    response: apiError(429, 'rate_limited', 'Too many requests. Please slow down.', undefined, {
-      'Retry-After': String(result.retryAfterSeconds),
-    }),
-  };
+  return result.allowed ? { result } : { response: rateLimitedResponse(result) };
+}
+
+export async function enforceDistributedRateLimit(
+  limiter: AsyncRateLimiter,
+  request: Request,
+  scopeKey?: string,
+): Promise<{ response: NextResponse } | { result: RateLimitResult }> {
+  const key = scopeKey ? `${scopeKey}:${clientKey(request)}` : clientKey(request);
+  const result = await limiter.check(key);
+  return result.allowed ? { result } : { response: rateLimitedResponse(result) };
+}
+
+/**
+ * Verifies same-origin for cookie-authenticated state-changing requests (defense in depth alongside
+ * SameSite=Lax cookies). Rejects cross-site Fetch metadata and mismatched Origin/Referer headers.
+ */
+export function verifySameOrigin(request: Request): NextResponse | null {
+  const secFetchSite = request.headers.get('sec-fetch-site');
+  if (secFetchSite === 'cross-site') {
+    return apiError(403, 'forbidden_origin', 'Cross-site requests are not allowed.');
+  }
+
+  let expectedOrigin: string;
+  try {
+    expectedOrigin = getPublicSiteUrl() ?? new URL(request.url).origin;
+  } catch {
+    expectedOrigin = new URL(request.url).origin;
+  }
+
+  const origin = request.headers.get('origin');
+  if (origin) {
+    try {
+      if (new URL(origin).origin !== expectedOrigin) {
+        return apiError(403, 'forbidden_origin', 'Request origin is not permitted.');
+      }
+    } catch {
+      return apiError(403, 'forbidden_origin', 'Malformed request origin.');
+    }
+    return null;
+  }
+
+  const referer = request.headers.get('referer');
+  if (referer) {
+    try {
+      if (new URL(referer).origin !== expectedOrigin) {
+        return apiError(403, 'forbidden_origin', 'Request referer is not permitted.');
+      }
+    } catch {
+      return apiError(403, 'forbidden_origin', 'Malformed request referer.');
+    }
+  }
+
+  return null;
 }
 
 export class PayloadTooLargeError extends Error {}
